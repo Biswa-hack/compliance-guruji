@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
@@ -73,6 +74,12 @@ def list_tenants(
         user_count = db.scalar(select(func.count(User.id)).where(User.tenant_id == t.id)) or 0
         task_count = db.scalar(select(func.count(ComplianceTask.id)).where(ComplianceTask.tenant_id == t.id)) or 0
         storage_bytes = get_tenant_storage_usage_bytes(db, t.id)
+        primary_admin = db.scalar(
+            select(User)
+            .where(User.tenant_id == t.id, User.role == "TENANT_ADMIN", User.is_active.is_(True))
+            .order_by(User.id.asc())
+            .limit(1)
+        )
         result.append(
             {
                 "id": t.id,
@@ -88,6 +95,8 @@ def list_tenants(
                 "task_count": task_count,
                 "storage_used_mb": round(storage_bytes / (1024 * 1024), 3),
                 "subscribed_services": get_tenant_service_codes(db, t.id),
+                "admin_email": primary_admin.email if primary_admin else None,
+                "admin_must_change_password": bool(primary_admin.must_change_password) if primary_admin else False,
                 "created_at": t.created_at.isoformat(),
             }
         )
@@ -97,10 +106,11 @@ def list_tenants(
 @router.post("/tenants", status_code=status.HTTP_201_CREATED)
 def create_tenant(
     payload: TenantCreate,
+    request: Request,
     admin: User = Depends(require_roles("SUPER_ADMIN")),
     db: Session = Depends(get_db),
 ):
-    """Onboard a new client organization (tenant) and provision its initial TENANT_ADMIN."""
+    """Onboard a new client organization (tenant) and let the tenant admin set their own first password."""
     code = payload.tenant_code.strip().upper()
     subdomain = payload.subdomain.strip().lower()
     email = payload.admin_email.strip().lower()
@@ -109,7 +119,18 @@ def create_tenant(
         raise HTTPException(status_code=400, detail="Tenant code or subdomain already exists.")
     if db.scalar(select(User.id).where(User.email == email)):
         raise HTTPException(status_code=400, detail="Admin email is already registered.")
-    validate_password_strength(payload.admin_password)
+
+    raw_temp_pw = (payload.admin_password or "").strip()
+    if raw_temp_pw:
+        validate_password_strength(raw_temp_pw)
+        initial_pw = raw_temp_pw
+        must_change = bool(payload.force_password_reset_on_first_login)
+        send_setup_email = bool(payload.send_password_setup_email)
+    else:
+        # Passwordless onboarding: Super Admin never knows the tenant admin's password.
+        initial_pw = secrets.token_urlsafe(32)
+        must_change = True
+        send_setup_email = True
 
     tenant = Tenant(
         tenant_code=code,
@@ -128,12 +149,27 @@ def create_tenant(
         tenant_id=tenant.id,
         full_name=payload.admin_full_name.strip(),
         email=email,
-        password_hash=hash_password(payload.admin_password),
+        password_hash=hash_password(initial_pw),
         role="TENANT_ADMIN",
         is_active=True,
+        must_change_password=must_change,
     )
     db.add(tenant_admin)
+    db.flush()
     ensure_default_tenant_subscriptions(db, tenant.id)
+
+    delivery_status: str | None = None
+    client_ip = request.client.host if request.client else "unknown"
+    if send_setup_email:
+        delivery_status, _err_msg, _smtp_live = issue_password_reset_email(
+            db,
+            user=tenant_admin,
+            requested_ip=client_ip,
+            actor_user_id=admin.id,
+            ttl_minutes=1440,
+            is_onboarding=True,
+        )
+
     record_audit_log(
         db,
         tenant_id=tenant.id,
@@ -141,7 +177,13 @@ def create_tenant(
         entity_type="Tenant",
         entity_id=tenant.id,
         action="ONBOARD_TENANT",
-        new_value={"tenant_code": tenant.tenant_code, "organization_name": tenant.organization_name},
+        new_value={
+            "tenant_code": tenant.tenant_code,
+            "organization_name": tenant.organization_name,
+            "admin_must_change_password": must_change,
+            "password_setup_email_sent": send_setup_email,
+        },
+        ip_address=client_ip,
     )
     db.commit()
     db.refresh(tenant)
@@ -152,6 +194,47 @@ def create_tenant(
         "subdomain": tenant.subdomain,
         "status": tenant.status,
         "admin_email": tenant_admin.email,
+        "admin_must_change_password": must_change,
+        "password_setup_email_sent": send_setup_email,
+        "password_setup_delivery_status": delivery_status,
+    }
+
+
+@router.post("/tenants/{tenant_id}/send-admin-reset")
+def send_tenant_admin_password_reset(
+    tenant_id: int,
+    request: Request,
+    admin: User = Depends(require_roles("SUPER_ADMIN")),
+    db: Session = Depends(get_db),
+):
+    """Send a 24-hour password setup/reset link and code to a tenant's primary TENANT_ADMIN."""
+    tenant = db.get(Tenant, tenant_id)
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant not found.")
+    primary_admin = db.scalar(
+        select(User)
+        .where(User.tenant_id == tenant.id, User.role == "TENANT_ADMIN", User.is_active.is_(True))
+        .order_by(User.id.asc())
+        .limit(1)
+    )
+    if not primary_admin:
+        raise HTTPException(status_code=404, detail="No active TENANT_ADMIN found for this tenant.")
+
+    client_ip = request.client.host if request.client else "unknown"
+    delivery_status, _err_msg, _smtp_live = issue_password_reset_email(
+        db,
+        user=primary_admin,
+        requested_ip=client_ip,
+        actor_user_id=admin.id,
+        ttl_minutes=1440,
+    )
+    db.commit()
+    return {
+        "status": "reset_email_sent",
+        "tenant_id": tenant.id,
+        "admin_email": primary_admin.email,
+        "delivery_status": delivery_status,
+        "message": "A 24-hour password setup/reset link and verification code were sent to the tenant admin's email.",
     }
 
 

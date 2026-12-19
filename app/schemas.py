@@ -30,7 +30,9 @@ class TenantCreate(BaseModel):
     status: str = "ACTIVE"
     admin_full_name: str = Field(..., min_length=2, max_length=150)
     admin_email: str
-    admin_password: str = Field(..., min_length=8, max_length=72)
+    admin_password: str | None = Field(None, min_length=8, max_length=72)
+    send_password_setup_email: bool = True
+    force_password_reset_on_first_login: bool = True
 
 
 class TenantUpdate(BaseModel):

@@ -691,33 +691,46 @@ def send_password_reset_email(
     tenant: Tenant | None,
     reset_token: str,
     otp_code: str,
+    ttl_minutes: int = 15,
+    is_onboarding: bool = False,
 ) -> tuple[str, str | None, bool]:
-    """Send an email-only password reset link and 6-digit OTP code.
+    """Send an email-only password reset/setup link and 6-digit OTP code.
 
     The database EmailLog stores a masked preview so secrets are never persisted in plaintext.
     """
     cfg = get_effective_email_config(db)
     org_name = tenant.organization_name if tenant else "ComplianceFlow SaaS"
     reset_link = f"{cfg['app_base_url']}/?reset={reset_token}"
-    subject = f"{org_name} — Password Reset Request"
+    if ttl_minutes >= 60 and ttl_minutes % 60 == 0:
+        hrs = ttl_minutes // 60
+        ttl_label = f"{hrs} hour{'s' if hrs != 1 else ''}"
+    else:
+        ttl_label = f"{ttl_minutes} minutes"
+    heading = "Set Your Account Password" if is_onboarding else "Reset Your Password"
+    subject = f"{org_name} — {'Set Up Your Admin Password' if is_onboarding else 'Password Reset Request'}"
+    intro = (
+        "Your organization workspace is ready. For your security, please set your own private password using your registered email address."
+        if is_onboarding
+        else "A password reset was requested for your account. For security, passwords can only be reset via your registered email address."
+    )
 
     def _build_body(link_display: str, code_display: str) -> str:
         return (
             "<div style='font-family:Inter,Arial,sans-serif;font-size:14px;color:#0f172a;max-width:580px;'>"
             "<div style='background:#1e1b4b;color:#ffffff;padding:16px 20px;border-radius:8px 8px 0 0;'>"
-            f"<h3 style='margin:0;'>{html.escape(org_name)} — Reset Your Password</h3>"
+            f"<h3 style='margin:0;'>{html.escape(org_name)} — {heading}</h3>"
             "</div>"
             "<div style='padding:20px;border:1px solid #e2e8f0;border-top:none;border-radius:0 0 8px 8px;'>"
             f"<p>Hello <b>{html.escape(user.full_name)}</b>,</p>"
-            "<p>A password reset was requested for your account. For security, passwords can only be reset via your registered email address.</p>"
+            f"<p>{intro}</p>"
             "<p style='margin:16px 0;'>"
             f"<a href='{html.escape(link_display)}' style='display:inline-block;background:#4f46e5;color:#ffffff;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:600;'>"
-            "Reset Password via Secure Link</a></p>"
+            f"{'Set My Password via Secure Link' if is_onboarding else 'Reset Password via Secure Link'}</a></p>"
             "<p style='margin-top:14px;'>Or enter this 6-digit verification code on the Reset Password screen:</p>"
             f"<div style='font-size:28px;font-weight:800;letter-spacing:6px;padding:12px 16px;background:#f8fafc;"
             f"border:1px dashed #94a3b8;border-radius:8px;text-align:center;color:#1e1b4b;'>{html.escape(code_display)}</div>"
-            "<p style='margin-top:14px;font-size:12px;color:#64748b;'>This link and code expire in <b>15 minutes</b> and can only be used once. "
-            "If you did not request a password reset, please ignore this email — your password remains unchanged.</p>"
+            f"<p style='margin-top:14px;font-size:12px;color:#64748b;'>This link and code expire in <b>{ttl_label}</b> and can only be used once. "
+            "If you did not expect this email, please ignore it.</p>"
             "</div></div>"
         )
 

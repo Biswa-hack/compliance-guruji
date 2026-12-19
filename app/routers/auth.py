@@ -63,6 +63,8 @@ def issue_password_reset_email(
     user: User,
     requested_ip: str | None = None,
     actor_user_id: int | None = None,
+    ttl_minutes: int = RESET_TOKEN_TTL_MINUTES,
+    is_onboarding: bool = False,
 ) -> tuple[str, str | None, bool]:
     """Invalidate prior unused reset tokens, store hashed token+OTP, and dispatch reset email."""
     now = utcnow()
@@ -88,7 +90,7 @@ def issue_password_reset_email(
             otp_hash=_hash_reset_secret("otp", user.email, otp_code),
             attempts=0,
             requested_ip=requested_ip,
-            expires_at=now + timedelta(minutes=RESET_TOKEN_TTL_MINUTES),
+            expires_at=now + timedelta(minutes=max(5, int(ttl_minutes))),
         )
     )
     db.flush()
@@ -100,6 +102,8 @@ def issue_password_reset_email(
         tenant=tenant,
         reset_token=reset_token,
         otp_code=otp_code,
+        ttl_minutes=max(5, int(ttl_minutes)),
+        is_onboarding=is_onboarding,
     )
     record_audit_log(
         db,
@@ -132,6 +136,7 @@ def _serialize_user(user: User, tenant: Tenant | None, db: Session | None = None
         "role": user.role,
         "employee_nature": user.employee_nature or user.role,
         "is_active": user.is_active,
+        "must_change_password": bool(getattr(user, "must_change_password", False)),
         "password_changed_at": user.password_changed_at.isoformat() if user.password_changed_at else None,
         "subscribed_services": subscribed_services,
         "services": services_detail,
@@ -215,6 +220,7 @@ def change_password(
         raise HTTPException(status_code=400, detail="New password must be different from your current password.")
 
     user.password_hash = hash_password(payload.new_password)
+    user.must_change_password = False
     user.password_changed_at = utcnow()
     user.token_version = int(getattr(user, "token_version", 1) or 1) + 1
 
@@ -373,6 +379,7 @@ def confirm_password_reset(
 
     reset_row.used_at = now
     user.password_hash = hash_password(payload.new_password)
+    user.must_change_password = False
     user.password_changed_at = now
     user.token_version = int(getattr(user, "token_version", 1) or 1) + 1
     clear_login_failures(f"{client_ip}:{user.email}")

@@ -171,6 +171,7 @@ def init_db() -> None:
     additive_columns: list[tuple[str, str, str]] = [
         ("users", "employee_nature", "VARCHAR(80)"),
         ("users", "token_version", "INTEGER NOT NULL DEFAULT 1"),
+        ("users", "must_change_password", "BOOLEAN NOT NULL DEFAULT FALSE"),
         ("users", "password_changed_at", "DATETIME"),
         ("tenants", "brand_color", "VARCHAR(20) NOT NULL DEFAULT '#4f46e5'"),
         ("tenants", "logo_data_url", "TEXT"),

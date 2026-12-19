@@ -717,7 +717,84 @@ function logout() {
   showLogin();
 }
 
+function renderMandatoryFirstPasswordGate() {
+  document.getElementById("login-view").classList.add("hidden");
+  document.getElementById("storefront-public-view")?.classList.add("hidden");
+  document.getElementById("app-shell").classList.add("hidden");
+
+  const existing = document.getElementById("first-pw-gate");
+  if (existing) existing.remove();
+
+  const overlay = document.createElement("div");
+  overlay.id = "first-pw-gate";
+  overlay.className = "login-wrapper";
+  overlay.innerHTML = `
+    <div class="login-card" style="max-width:480px;">
+      <div class="brand-row">
+        <div class="brand-logo">${esc((state.user.organization_name || "CF").slice(0, 2).toUpperCase())}</div>
+        <div>
+          <h1>Set Your Password</h1>
+          <p class="muted">${esc(state.user.organization_name)} · ${esc(state.user.email)}</p>
+        </div>
+      </div>
+      <div class="notice-box notice-info" style="margin-bottom:14px;">
+        For your security, please replace your initial temporary password with a private password only you know before entering your workspace.
+      </div>
+      <form id="first-pw-form" class="stack-md">
+        <div class="field">
+          <label for="fpw-cur">Current / Temporary Password</label>
+          <input id="fpw-cur" type="password" required autocomplete="current-password" placeholder="Enter temporary password" />
+        </div>
+        <div class="field">
+          <label for="fpw-new">New Private Password</label>
+          <input id="fpw-new" type="password" required minlength="8" autocomplete="new-password" placeholder="Min 8 chars, upper, lower, number & symbol" />
+        </div>
+        <div class="field">
+          <label for="fpw-confirm">Confirm New Password</label>
+          <input id="fpw-confirm" type="password" required minlength="8" autocomplete="new-password" placeholder="Re-enter new password" />
+        </div>
+        <button type="submit" class="btn btn-primary btn-full">Save Password &amp; Enter Workspace</button>
+        <button type="button" id="fpw-logout" class="btn btn-sm btn-full">Sign Out</button>
+      </form>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+
+  document.getElementById("fpw-logout").onclick = () => {
+    overlay.remove();
+    logout();
+  };
+
+  document.getElementById("first-pw-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const cur = document.getElementById("fpw-cur").value;
+    const next = document.getElementById("fpw-new").value;
+    const conf = document.getElementById("fpw-confirm").value;
+    if (next !== conf) return toast("New password and confirmation do not match.", true);
+    try {
+      const res = await api("/api/auth/change-password", {
+        method: "POST",
+        body: JSON.stringify({ current_password: cur, new_password: next }),
+      });
+      state.user.must_change_password = false;
+      if (res.access_token) {
+        setActiveSession(res.access_token, state.user);
+      }
+      overlay.remove();
+      toast("Your private password is set! Welcome to your workspace.");
+      await enterApp();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+}
+
 async function enterApp() {
+  if (state.user?.must_change_password) {
+    renderMandatoryFirstPasswordGate();
+    return;
+  }
+  document.getElementById("first-pw-gate")?.remove();
   document.getElementById("login-view").classList.add("hidden");
   document.getElementById("storefront-public-view")?.classList.add("hidden");
   document.getElementById("app-shell").classList.remove("hidden");
@@ -2523,10 +2600,14 @@ async function renderSuperAdminTenants() {
                 <td>${t.user_count} / ${t.max_users}</td>
                 <td>${t.storage_used_mb} / ${t.max_storage_mb} MB</td>
                 <td>${t.task_count}</td>
-                <td><span class="badge ${t.status === "ACTIVE" ? "badge-green" : "badge-red"}">${esc(t.status)}</span></td>
+                <td>
+                  <span class="badge ${t.status === "ACTIVE" ? "badge-green" : "badge-red"}">${esc(t.status)}</span>
+                  ${t.admin_must_change_password ? `<div style="margin-top:4px;"><span class="badge badge-amber" title="Admin has not yet set their own password">Setup Pending</span></div>` : ""}
+                </td>
                 <td>
                   <div class="row-gap">
                     <button class="btn btn-sm manage-tenant-services" data-id="${t.id}" data-name="${esc(t.organization_name)}">Services</button>
+                    <button class="btn btn-sm send-tenant-reset" data-id="${t.id}" data-email="${esc(t.admin_email || "")}" title="Send 24-hour password setup / reset email to tenant admin">Send Reset</button>
                     <button class="btn btn-sm toggle-tenant" data-id="${t.id}" data-st="${t.status}">${t.status === "ACTIVE" ? "Suspend" : "Activate"}</button>
                   </div>
                 </td>
@@ -2543,32 +2624,79 @@ async function renderSuperAdminTenants() {
       <div class="grid-2"><div class="field"><label>Tenant Code</label><input id="tn-code" required placeholder="ACME" /></div><div class="field"><label>Subdomain</label><input id="tn-sub" required placeholder="acme" /></div></div>
       <div class="field"><label>Organization Name</label><input id="tn-org" required placeholder="Acme Corp Pvt Ltd" /></div>
       <div class="grid-3"><div class="field"><label>Plan</label><select id="tn-plan"><option>STANDARD</option><option>ENTERPRISE</option><option>TRIAL</option></select></div><div class="field"><label>Max Users</label><input id="tn-mu" type="number" value="25" /></div><div class="field"><label>Max Storage (MB)</label><input id="tn-ms" type="number" value="1024" /></div></div>
-      <div class="grid-3"><div class="field"><label>Admin Name</label><input id="tn-an" required /></div><div class="field"><label>Admin Email</label><input id="tn-ae" type="email" required /></div><div class="field"><label>Admin Password</label><input id="tn-ap" type="password" value="Password@123" required /></div></div>
+      <div class="grid-2"><div class="field"><label>Admin Name</label><input id="tn-an" required placeholder="e.g. Rajesh Kumar" /></div><div class="field"><label>Admin Email</label><input id="tn-ae" type="email" required placeholder="admin@client.com" /></div></div>
+      <div class="card" style="background:var(--surface-alt);padding:12px;">
+        <b style="font-size:12.5px;">First-Time Admin Password Control</b>
+        <div class="stack-sm" style="margin-top:8px;">
+          <label class="checklist-item" style="cursor:pointer;">
+            <input type="radio" name="tn-pw-mode" value="email_link" checked />
+            <span><b>Send email setup link (Recommended)</b> — Tenant sets their own password; Super Admin never sees it.</span>
+          </label>
+          <label class="checklist-item" style="cursor:pointer;">
+            <input type="radio" name="tn-pw-mode" value="temp_pw" />
+            <span><b>Set temporary password</b> — Tenant can replace it immediately on first login.</span>
+          </label>
+        </div>
+        <div id="tn-temp-pw-wrap" class="stack-sm hidden" style="margin-top:10px;">
+          <div class="field"><label>Temporary Admin Password</label><input id="tn-ap" type="password" minlength="8" autocomplete="new-password" placeholder="Min 8 chars, upper, lower, number & symbol" /></div>
+          <label class="row-gap" style="font-size:12px;"><input id="tn-force-reset" type="checkbox" checked /> Force password change on first login</label>
+          <label class="row-gap" style="font-size:12px;"><input id="tn-send-email" type="checkbox" checked /> Also email a 24-hour password reset link</label>
+        </div>
+      </div>
       <button class="btn btn-primary">Onboard Tenant</button></form>`);
+
+    const syncPwMode = () => {
+      const mode = document.querySelector('input[name="tn-pw-mode"]:checked')?.value;
+      const wrap = document.getElementById("tn-temp-pw-wrap");
+      const inp = document.getElementById("tn-ap");
+      const isTemp = mode === "temp_pw";
+      wrap.classList.toggle("hidden", !isTemp);
+      inp.required = isTemp;
+      if (!isTemp) inp.value = "";
+    };
+    document.querySelectorAll('input[name="tn-pw-mode"]').forEach((r) => { r.onchange = syncPwMode; });
+    syncPwMode();
+
     document.getElementById("nt-form").onsubmit = async (e) => {
       e.preventDefault();
+      const mode = document.querySelector('input[name="tn-pw-mode"]:checked')?.value;
+      const isTemp = mode === "temp_pw";
+      const body = {
+        tenant_code: document.getElementById("tn-code").value,
+        subdomain: document.getElementById("tn-sub").value,
+        organization_name: document.getElementById("tn-org").value,
+        plan_tier: document.getElementById("tn-plan").value,
+        max_users: Number(document.getElementById("tn-mu").value),
+        max_storage_mb: Number(document.getElementById("tn-ms").value),
+        admin_full_name: document.getElementById("tn-an").value,
+        admin_email: document.getElementById("tn-ae").value,
+        admin_password: isTemp ? document.getElementById("tn-ap").value : null,
+        send_password_setup_email: isTemp ? document.getElementById("tn-send-email").checked : true,
+        force_password_reset_on_first_login: isTemp ? document.getElementById("tn-force-reset").checked : true,
+      };
       try {
-        await api("/api/super-admin/tenants", {
-          method: "POST",
-          body: JSON.stringify({
-            tenant_code: document.getElementById("tn-code").value,
-            subdomain: document.getElementById("tn-sub").value,
-            organization_name: document.getElementById("tn-org").value,
-            plan_tier: document.getElementById("tn-plan").value,
-            max_users: Number(document.getElementById("tn-mu").value),
-            max_storage_mb: Number(document.getElementById("tn-ms").value),
-            admin_full_name: document.getElementById("tn-an").value,
-            admin_email: document.getElementById("tn-ae").value,
-            admin_password: document.getElementById("tn-ap").value,
-          }),
-        });
-        closeModal(); toast("Tenant onboarded!"); renderSuperAdminTenants();
+        const res = await api("/api/super-admin/tenants", { method: "POST", body: JSON.stringify(body) });
+        closeModal();
+        const extra = res.password_setup_email_sent
+          ? ` Password setup link sent to ${res.admin_email} (${res.password_setup_delivery_status || "queued"}).`
+          : " Admin will be required to change password on first login.";
+        toast(`Tenant onboarded!${extra}`);
+        renderSuperAdminTenants();
       } catch (err) { toast(err.message, true); }
     };
   };
 
   document.querySelectorAll(".manage-tenant-services").forEach((btn) => {
     btn.onclick = () => openTenantServicesModal(Number(btn.dataset.id), btn.dataset.name);
+  });
+
+  document.querySelectorAll(".send-tenant-reset").forEach((btn) => {
+    btn.onclick = async () => {
+      try {
+        const res = await api(`/api/super-admin/tenants/${btn.dataset.id}/send-admin-reset`, { method: "POST" });
+        toast(`Setup/reset link sent to ${res.admin_email} (${res.delivery_status}).`);
+      } catch (err) { toast(err.message, true); }
+    };
   });
 
   document.querySelectorAll(".toggle-tenant").forEach((btn) => {
