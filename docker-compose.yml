@@ -1,0 +1,57 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: compliance_saas
+      POSTGRES_USER: compliance
+      POSTGRES_PASSWORD: change_me_pg_password
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./db/rls_policies.sql:/opt/db/rls_policies.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U compliance -d compliance_saas"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  minio:
+    image: minio/minio:latest
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: change_me_minio_password
+    volumes:
+      - minio_data:/data
+    ports:
+      - "9001:9001"
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg2://compliance:change_me_pg_password@postgres:5432/compliance_saas
+      STORAGE_ROOT: /data/compliance_docs
+    volumes:
+      - compliance_docs:/data/compliance_docs
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+
+volumes:
+  pg_data:
+  minio_data:
+  compliance_docs:
