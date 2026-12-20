@@ -35,7 +35,8 @@ from app.schemas import (
 )
 from app.security import hash_password, require_roles, validate_password_strength
 from app.services.audit import get_tenant_storage_usage_bytes, record_audit_log, verify_audit_log_chain
-from app.services.due_dates import adjust_management_date
+from app.services.due_dates import adjust_management_date, compute_master_three_dates
+from app.services.govt_master import sync_system_compliances
 from app.services.entitlements import (
     ensure_default_tenant_subscriptions,
     ensure_platform_services,
@@ -295,6 +296,7 @@ def list_system_compliances(
             "frequency": c.frequency,
             "due_date_rule": c.due_date_rule,
             "default_buffer_days": c.default_buffer_days,
+            **compute_master_three_dates(c),
             "governing_act": c.governing_act,
             "description": c.description,
             "checklist_template": c.checklist_template or [],
@@ -302,6 +304,26 @@ def list_system_compliances(
         }
         for c, cat_name in rows
     ]
+
+
+@router.post("/system-compliances/sync-govt")
+def sync_govt_compliance_master(
+    admin: User = Depends(require_roles("SUPER_ADMIN")),
+    db: Session = Depends(get_db),
+):
+    """Sync all global system compliances with the latest official 2026-27 Indian Govt dates & extensions."""
+    synced = sync_system_compliances(db)
+    record_audit_log(
+        db,
+        tenant_id=None,
+        user_id=admin.id,
+        entity_type="SystemCompliance",
+        entity_id=0,
+        action="SYNC_GOVT_MASTER",
+        new_value={"total_system_compliances": len(synced)},
+    )
+    db.commit()
+    return {"status": "ok", "total_system_compliances": len(synced)}
 
 
 @router.post("/system-compliances", status_code=status.HTTP_201_CREATED)
@@ -330,6 +352,8 @@ def create_system_compliance(
         frequency=payload.frequency.upper(),
         due_date_rule=payload.due_date_rule,
         default_buffer_days=payload.default_buffer_days,
+        extended_due_date=payload.extended_due_date,
+        extension_circular_ref=payload.extension_circular_ref.strip() if payload.extension_circular_ref else None,
         governing_act=payload.governing_act,
         description=payload.description,
         checklist_template=[s.strip() for s in payload.checklist_template if s.strip()],
@@ -362,10 +386,13 @@ def update_system_compliance(
     if not comp or not comp.is_system:
         raise HTTPException(status_code=404, detail="System compliance not found.")
 
-    for field in ["title", "category_id", "jurisdiction", "frequency", "due_date_rule", "default_buffer_days", "governing_act", "description", "is_active"]:
+    for field in ["title", "category_id", "jurisdiction", "frequency", "due_date_rule", "default_buffer_days", "extended_due_date", "extension_circular_ref", "governing_act", "description", "is_active"]:
         val = getattr(payload, field)
         if val is not None:
             setattr(comp, field, val.upper() if field == "frequency" else val)
+    if payload.clear_extension:
+        comp.extended_due_date = None
+        comp.extension_circular_ref = None
 
     record_audit_log(
         db,
@@ -386,12 +413,13 @@ def push_global_date_extension(
     admin: User = Depends(require_roles("SUPER_ADMIN")),
     db: Session = Depends(get_db),
 ):
-    """Push a statutory due-date extension to all subscribed tenants' open, non-overridden tasks."""
+    """Push a government extended due date to all open non-overridden tasks while preserving statutory_due_date."""
     comp = db.get(Compliance, payload.compliance_id)
     if not comp or not comp.is_system:
         raise HTTPException(status_code=404, detail="System compliance not found.")
-    if payload.new_statutory_due_date is None and payload.extend_days is None:
-        raise HTTPException(status_code=400, detail="Provide either new_statutory_due_date or extend_days.")
+    target_ext_date = payload.extended_due_date or payload.new_statutory_due_date
+    if target_ext_date is None and payload.extend_days is None:
+        raise HTTPException(status_code=400, detail="Provide either extended_due_date (or new_statutory_due_date) or extend_days.")
 
     query = select(ComplianceTask).where(
         ComplianceTask.compliance_id == comp.id,
@@ -404,19 +432,26 @@ def push_global_date_extension(
     tasks = list(db.scalars(query).all())
     updated_count = 0
     for t in tasks:
-        old_stat = t.statutory_due_date
-        if payload.new_statutory_due_date is not None:
-            new_stat = payload.new_statutory_due_date
-            delta = (new_stat - old_stat).days
+        base_stat = t.statutory_due_date
+        prev_eff = t.extended_due_date or base_stat
+        if target_ext_date is not None:
+            new_ext = target_ext_date
         else:
-            delta = payload.extend_days or 0
-            new_stat = old_stat + timedelta(days=delta)
+            new_ext = prev_eff + timedelta(days=payload.extend_days or 0)
 
-        t.statutory_due_date = new_stat
+        t.extended_due_date = new_ext
+        if payload.extension_circular_ref is not None:
+            t.extension_circular_ref = payload.extension_circular_ref.strip() or None
         if payload.adjust_management_due:
-            buffer_days = max((old_stat - t.management_due_date).days, 0)
-            t.management_due_date = adjust_management_date(new_stat, buffer_days)
+            buffer_days = max((prev_eff - t.management_due_date).days, 0)
+            t.management_due_date = adjust_management_date(new_ext, buffer_days)
         updated_count += 1
+
+    # Also update master record's extended_due_date when an explicit date is provided
+    if target_ext_date is not None:
+        comp.extended_due_date = target_ext_date
+    if payload.extension_circular_ref is not None:
+        comp.extension_circular_ref = payload.extension_circular_ref.strip() or None
 
     record_audit_log(
         db,
@@ -428,12 +463,17 @@ def push_global_date_extension(
         new_value={
             "compliance_code": comp.compliance_code,
             "tasks_updated": updated_count,
-            "new_statutory_due_date": payload.new_statutory_due_date.isoformat() if payload.new_statutory_due_date else None,
+            "extended_due_date": target_ext_date.isoformat() if target_ext_date else None,
+            "extension_circular_ref": payload.extension_circular_ref,
             "extend_days": payload.extend_days,
         },
     )
     db.commit()
-    return {"compliance_code": comp.compliance_code, "tasks_updated": updated_count}
+    return {
+        "compliance_code": comp.compliance_code,
+        "tasks_updated": updated_count,
+        "extended_due_date": target_ext_date.isoformat() if target_ext_date else None,
+    }
 
 
 def _masked_email_config(db: Session) -> dict:

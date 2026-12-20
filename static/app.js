@@ -1180,7 +1180,7 @@ async function renderDashboard() {
           <tr>
             ${canManage ? `<th><input type="checkbox" id="chk-all" /></th>` : ""}
             <th>Code</th><th>Compliance</th><th>Entity / Branch</th><th>Period</th>
-            <th>Mgmt Due</th><th>Stat Due</th><th>Priority &amp; Risk</th><th>Status</th><th>Team</th><th>Docs</th>
+            <th>Mgmt Due</th><th>Stat Due</th><th>Extended Due</th><th>Priority &amp; Risk</th><th>Status</th><th>Team</th><th>Docs</th>
           </tr>
         </thead>
         <tbody>
@@ -1203,6 +1203,7 @@ async function renderDashboard() {
                       <td>${esc(t.period_label)}</td>
                       <td>${esc(t.management_due_date)}</td>
                       <td><b>${esc(t.statutory_due_date)}</b></td>
+                      <td>${t.extended_due_date ? `<span class="badge badge-amber" title="${esc(t.extension_circular_ref || "Govt Extended Due Date")}">${esc(t.extended_due_date)}</span>` : `<span class="muted">—</span>`}</td>
                       <td>
                         ${tierBadge(t.escalation_tier, t.escalation_label, t.status)}
                         <div style="margin-top:4px;">${riskBadge(t.slippage_risk, t.risk_reason)}</div>
@@ -1436,11 +1437,19 @@ async function openTaskDrawer(taskId, lastHints = null) {
           </div>
 
           <div class="grid-3">
-            <div class="field"><label>Management Due Date</label>
+            <div class="field"><label>1. Management Due Date</label>
               <input id="t-mgmt-due" type="date" value="${esc(t.management_due_date)}" ${!canEditDates ? "disabled" : ""} />
             </div>
-            <div class="field"><label>Statutory Due Date</label>
+            <div class="field"><label>2. Statutory Due Date (Original)</label>
               <input id="t-stat-due" type="date" value="${esc(t.statutory_due_date)}" ${!canEditDates ? "disabled" : ""} />
+            </div>
+            <div class="field"><label>3. Extended Due Date (if any)</label>
+              <input id="t-ext-due" type="date" value="${esc(t.extended_due_date || "")}" ${!canEditDates ? "disabled" : ""} />
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field"><label>Extension Circular / Notification Ref</label>
+              <input id="t-ext-ref" type="text" value="${esc(t.extension_circular_ref || "")}" placeholder="e.g. MCA Circular No. 05/2026" ${!canEditDates ? "disabled" : ""} />
             </div>
             <div class="field"><label>Snooze Until</label>
               <input id="t-snooze" type="date" value="${esc(t.snooze_until || "")}" ${!canEditDates ? "disabled" : ""} />
@@ -1580,6 +1589,14 @@ async function openTaskDrawer(taskId, lastHints = null) {
       if (canEditDates) {
         body.management_due_date = document.getElementById("t-mgmt-due").value;
         body.statutory_due_date = document.getElementById("t-stat-due").value;
+        const extDue = document.getElementById("t-ext-due").value;
+        const extRef = document.getElementById("t-ext-ref").value.trim();
+        if (extDue) {
+          body.extended_due_date = extDue;
+          body.extension_circular_ref = extRef || null;
+        } else {
+          body.clear_extended_due = true;
+        }
         const sz = document.getElementById("t-snooze").value;
         if (sz) body.snooze_until = sz;
         else body.clear_snooze = true;
@@ -1657,10 +1674,14 @@ function openCreateTaskModal() {
           <select id="nt-branch" required>${branches.map((b) => `<option value="${b.id}">${esc(b.company_name)} → ${esc(b.name)}</option>`).join("")}</select>
         </div>
       </div>
+      <div class="grid-2">
+        <div class="field"><label>Period Label</label><input id="nt-period" required placeholder="e.g. FY25-26 / Dec-2026" /></div>
+        <div class="field"><label>Extension Circular Ref (Optional)</label><input id="nt-ext-ref" placeholder="e.g. CBDT Circular 07/2026" /></div>
+      </div>
       <div class="grid-3">
-        <div class="field"><label>Period Label</label><input id="nt-period" required placeholder="e.g. Dec-2026" /></div>
-        <div class="field"><label>Management Due Date</label><input id="nt-mgmt" type="date" required /></div>
-        <div class="field"><label>Statutory Due Date</label><input id="nt-stat" type="date" required /></div>
+        <div class="field"><label>1. Management Due Date</label><input id="nt-mgmt" type="date" required /></div>
+        <div class="field"><label>2. Statutory Due Date</label><input id="nt-stat" type="date" required /></div>
+        <div class="field"><label>3. Extended Due Date (if any)</label><input id="nt-ext" type="date" /></div>
       </div>
       <div class="grid-3">
         <div class="field"><label>Makers</label><select id="nt-makers" multiple size="3">${userOpts}</select></div>
@@ -1684,6 +1705,8 @@ function openCreateTaskModal() {
           period_label: document.getElementById("nt-period").value,
           management_due_date: document.getElementById("nt-mgmt").value,
           statutory_due_date: document.getElementById("nt-stat").value,
+          extended_due_date: document.getElementById("nt-ext").value || null,
+          extension_circular_ref: document.getElementById("nt-ext-ref").value.trim() || null,
           assignments,
         }),
       });
@@ -1898,7 +1921,7 @@ async function renderLibrary() {
     <div class="card table-wrap">
       <h3 style="margin-top:0;">System &amp; Custom Compliance Templates</h3>
       <table>
-        <thead><tr><th>Code</th><th>Title</th><th>Origin</th><th>Category</th><th>Frequency</th><th>Buffer</th><th>Action</th></tr></thead>
+        <thead><tr><th>Code</th><th>Title</th><th>Origin</th><th>Category</th><th>Frequency</th><th>1. Mgmt Due</th><th>2. Stat Due</th><th>3. Extended Due</th><th>Action</th></tr></thead>
         <tbody>
           ${state.library
             .map(
@@ -1907,8 +1930,10 @@ async function renderLibrary() {
                 <td>${esc(c.title)}<div class="muted">${esc(c.governing_act || c.jurisdiction || "")}</div></td>
                 <td><span class="badge ${c.is_system ? "badge-indigo" : "badge-amber"}">${c.is_system ? "SYSTEM" : "TENANT CUSTOM"}</span></td>
                 <td>${esc(c.category_name)}</td>
-                <td>${esc(c.frequency)}</td>
-                <td>${c.default_buffer_days}d</td>
+                <td>${esc(c.frequency)}<div class="muted">Buffer: ${c.default_buffer_days}d</div></td>
+                <td>${esc(c.management_due_date || "—")}</td>
+                <td><b>${esc(c.statutory_due_date || "—")}</b></td>
+                <td>${c.extended_due_date ? `<span class="badge badge-amber" title="${esc(c.extension_circular_ref || "")}">${esc(c.extended_due_date)}</span>${c.extension_circular_ref ? `<div class="muted" style="font-size:11px;max-width:200px;">${esc(c.extension_circular_ref)}</div>` : ""}` : (c.extension_circular_ref ? `<span class="muted" style="font-size:11px;">${esc(c.extension_circular_ref)}</span>` : `<span class="muted">—</span>`)}</td>
                 <td>${canManage ? `<button class="btn btn-sm sub-btn" data-cid="${c.id}" data-code="${esc(c.compliance_code)}">Subscribe &amp; Generate</button>` : "-"}</td>
               </tr>`
             )
@@ -2713,14 +2738,17 @@ async function renderSuperAdminTenants() {
 
 async function renderSuperAdminLibrary() {
   document.getElementById("page-title").textContent = "Global System Compliance Library";
-  document.getElementById("page-subtitle").textContent = "Manage statutory templates and push global due-date extensions.";
-  document.getElementById("topbar-actions").innerHTML = `<button id="sa-new-sys" class="btn btn-primary btn-sm">+ Add System Event</button>`;
+  document.getElementById("page-subtitle").textContent = "Current Indian Govt master (2026-27) showing 1. Management Due, 2. Statutory Due & 3. Extended Due Date.";
+  document.getElementById("topbar-actions").innerHTML = `
+    <button id="sa-sync-govt" class="btn btn-sm">Sync Govt Master Dates</button>
+    <button id="sa-new-sys" class="btn btn-primary btn-sm">+ Add System Event</button>
+  `;
 
   const [cats, sysComps] = await Promise.all([api("/api/compliances/categories"), api("/api/super-admin/system-compliances")]);
   document.getElementById("view-container").innerHTML = `
     <div class="card table-wrap">
       <table>
-        <thead><tr><th>Code</th><th>Title</th><th>Category</th><th>Frequency</th><th>Jurisdiction</th><th>Buffer</th><th>Action</th></tr></thead>
+        <thead><tr><th>Code</th><th>Title</th><th>Category</th><th>Freq</th><th>1. Mgmt Due</th><th>2. Stat Due</th><th>3. Extended Due</th><th>Action</th></tr></thead>
         <tbody>
           ${sysComps
             .map(
@@ -2728,10 +2756,11 @@ async function renderSuperAdminLibrary() {
                 <td><b>${esc(c.compliance_code)}</b></td>
                 <td>${esc(c.title)}<div class="muted">${esc(c.governing_act || "")}</div></td>
                 <td>${esc(c.category_name)}</td>
-                <td>${esc(c.frequency)}</td>
-                <td>${esc(c.jurisdiction || "-")}</td>
-                <td>${c.default_buffer_days}d</td>
-                <td><button class="btn btn-sm push-ext" data-cid="${c.id}" data-code="${esc(c.compliance_code)}">Push Date Extension</button></td>
+                <td>${esc(c.frequency)}<div class="muted">Buf: ${c.default_buffer_days}d</div></td>
+                <td>${esc(c.management_due_date || "—")}</td>
+                <td><b>${esc(c.statutory_due_date || "—")}</b></td>
+                <td>${c.extended_due_date ? `<span class="badge badge-amber" title="${esc(c.extension_circular_ref || "")}">${esc(c.extended_due_date)}</span>${c.extension_circular_ref ? `<div class="muted" style="font-size:11px;max-width:220px;">${esc(c.extension_circular_ref)}</div>` : ""}` : (c.extension_circular_ref ? `<span class="muted" style="font-size:11px;">${esc(c.extension_circular_ref)}</span>` : `<span class="muted">—</span>`)}</td>
+                <td><button class="btn btn-sm push-ext" data-cid="${c.id}" data-code="${esc(c.compliance_code)}">Push Extension</button></td>
               </tr>`
             )
             .join("")}
@@ -2740,11 +2769,20 @@ async function renderSuperAdminLibrary() {
     </div>
   `;
 
+  document.getElementById("sa-sync-govt").onclick = async () => {
+    try {
+      const res = await api("/api/super-admin/system-compliances/sync-govt", { method: "POST" });
+      toast(`Synced ${res.total_system_compliances} govt compliance templates.`);
+      renderSuperAdminLibrary();
+    } catch (err) { toast(err.message, true); }
+  };
+
   document.getElementById("sa-new-sys").onclick = () => {
     openModal("New Global System Compliance", `<form id="sc-form" class="stack-md">
       <div class="grid-2"><div class="field"><label>Code</label><input id="sc-code" required placeholder="GST-GSTR9" /></div><div class="field"><label>Category</label><select id="sc-cat">${cats.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select></div></div>
       <div class="field"><label>Title</label><input id="sc-title" required /></div>
       <div class="grid-3"><div class="field"><label>Frequency</label><select id="sc-freq"><option>MONTHLY</option><option>QUARTERLY</option><option>HALF_YEARLY</option><option>ANNUAL</option></select></div><div class="field"><label>Buffer Days</label><input id="sc-buf" type="number" value="5" /></div><div class="field"><label>Due Day</label><input id="sc-day" type="number" value="20" /></div></div>
+      <div class="grid-2"><div class="field"><label>Extended Due Date (Optional)</label><input id="sc-ext" type="date" /></div><div class="field"><label>Extension Circular Ref</label><input id="sc-ext-ref" placeholder="e.g. MCA Circular 05/2026" /></div></div>
       <div class="field"><label>Governing Act</label><input id="sc-act" /></div>
       <button class="btn btn-primary">Add to Global Library</button></form>`);
     document.getElementById("sc-form").onsubmit = async (e) => {
@@ -2758,6 +2796,8 @@ async function renderSuperAdminLibrary() {
             category_id: Number(document.getElementById("sc-cat").value),
             frequency: document.getElementById("sc-freq").value,
             default_buffer_days: Number(document.getElementById("sc-buf").value),
+            extended_due_date: document.getElementById("sc-ext").value || null,
+            extension_circular_ref: document.getElementById("sc-ext-ref").value.trim() || null,
             governing_act: document.getElementById("sc-act").value || null,
             due_date_rule: { type: "DAY_OF_NEXT_MONTH", day: Number(document.getElementById("sc-day").value) },
           }),
@@ -2769,10 +2809,11 @@ async function renderSuperAdminLibrary() {
 
   document.querySelectorAll(".push-ext").forEach((btn) => {
     btn.onclick = () => {
-      openModal(`Push Global Date Extension: ${btn.dataset.code}`, `<form id="ext-form" class="stack-md">
-        <p class="muted">Updates all open, non-overridden tasks for this compliance across every subscribed tenant.</p>
-        <div class="grid-2"><div class="field"><label>Extend By (Days)</label><input id="ext-days" type="number" value="10" /></div><div class="field"><label>Or Set Exact Statutory Date</label><input id="ext-date" type="date" /></div></div>
-        <button class="btn btn-primary">Push Extension to Tenants</button></form>`);
+      openModal(`Push Govt Extended Due Date: ${btn.dataset.code}`, `<form id="ext-form" class="stack-md">
+        <p class="muted">Sets the <b>3rd date (Extended Due Date)</b> on open non-overridden tenant tasks while <b>preserving the original Statutory Due Date</b>.</p>
+        <div class="grid-2"><div class="field"><label>Extend By (Days)</label><input id="ext-days" type="number" value="10" /></div><div class="field"><label>Or Set Exact Extended Date</label><input id="ext-date" type="date" /></div></div>
+        <div class="field"><label>Govt Circular / Notification Reference</label><input id="ext-ref" placeholder="e.g. CBDT Circular No. 08/2026 dt. 20-Dec-2026" /></div>
+        <button class="btn btn-primary">Push Extended Date to Tenants</button></form>`);
       document.getElementById("ext-form").onsubmit = async (e) => {
         e.preventDefault();
         const exact = document.getElementById("ext-date").value || null;
@@ -2781,12 +2822,13 @@ async function renderSuperAdminLibrary() {
             method: "POST",
             body: JSON.stringify({
               compliance_id: Number(btn.dataset.cid),
-              new_statutory_due_date: exact,
+              extended_due_date: exact,
+              extension_circular_ref: document.getElementById("ext-ref").value.trim() || null,
               extend_days: exact ? null : Number(document.getElementById("ext-days").value),
               adjust_management_due: true,
             }),
           });
-          closeModal(); toast(`Updated ${res.tasks_updated} tenant task(s).`);
+          closeModal(); toast(`Extended due date pushed to ${res.tasks_updated} tenant task(s).`); renderSuperAdminLibrary();
         } catch (err) { toast(err.message, true); }
       };
     };

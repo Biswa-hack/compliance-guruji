@@ -123,8 +123,12 @@ def test_system_subscription_auto_generation_and_global_date_extension(client):
     updated_first = client.get(f"/api/tasks/{first_task['id']}", headers=zenith_hdr).json()
     updated_second = client.get(f"/api/tasks/{second_task['id']}", headers=zenith_hdr).json()
     assert updated_first["statutory_due_date"] == manual_date
+    assert updated_first["extended_due_date"] is None
     expected_second = (date.fromisoformat(second_task["statutory_due_date"]) + timedelta(days=10)).isoformat()
-    assert updated_second["statutory_due_date"] == expected_second
+    assert updated_second["statutory_due_date"] == second_task["statutory_due_date"]
+    assert updated_second["extended_due_date"] == expected_second
+    assert updated_second["effective_due_date"] == expected_second
+    assert updated_second["management_due_date"] <= updated_second["effective_due_date"]
 
 
 def test_completion_gate_evidence_vault_and_reminder_stop_rule(client):

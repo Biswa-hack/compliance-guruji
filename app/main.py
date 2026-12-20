@@ -29,6 +29,7 @@ from app.routers import (
 )
 from app.seed import seed_initial_data
 from app.services.consultancy import ensure_consultancy_catalog
+from app.services.govt_master import sync_system_compliances
 from app.services.reminders import run_reminder_engine
 
 STATIC_DIR = BASE_DIR / "static"
@@ -49,6 +50,8 @@ async def lifespan(_app: FastAPI):
     init_db()
     with SessionLocal() as db:
         seed_initial_data(db)
+        sync_system_compliances(db)
+        db.commit()
         ensure_consultancy_catalog(db)
 
     scheduler: BackgroundScheduler | None = None

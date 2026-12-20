@@ -97,6 +97,60 @@ def _indian_fy_label(ref: date) -> str:
     return f"FY{str(fy_start)[-2:]}-{str(fy_start + 1)[-2:]}"
 
 
+def extension_applies_to_due_date(compliance: Compliance, stat_due: date) -> bool:
+    """Return True if a compliance master's extended_due_date applies to the given statutory due date."""
+    ext = compliance.extended_due_date
+    if ext is None:
+        return False
+    delta = (ext - stat_due).days
+    return 0 <= delta <= 180
+
+
+def compute_master_three_dates(
+    compliance: Compliance,
+    *,
+    ref_date: date | None = None,
+    buffer_days: int | None = None,
+) -> dict[str, str | None]:
+    """Compute the 3 date types for a Compliance master record: management, statutory, and extended."""
+    base = ref_date or date.today()
+    buf = buffer_days if buffer_days is not None else int(compliance.default_buffer_days or 0)
+    months = 12 if compliance.frequency.upper() in {"ANNUAL", "HALF_YEARLY", "QUARTERLY"} else 2
+    sched = generate_schedule_occurrences(compliance, base, months, buf)
+    if sched:
+        _lbl, stat_due, mgmt_due = sched[0]
+    else:
+        stat_due = base
+        mgmt_due = adjust_management_date(base, buf)
+
+    # For annual items whose current-cycle extension is active (e.g. Tax Audit / ITR / AOC-4 / MGT-7),
+    # prefer showing the compliance's extended_due_date if it falls within the cycle window.
+    ext_due: date | None = None
+    if compliance.extended_due_date is not None:
+        if extension_applies_to_due_date(compliance, stat_due):
+            ext_due = compliance.extended_due_date
+            mgmt_due = adjust_management_date(ext_due, buf)
+        elif compliance.frequency.upper() == "ANNUAL":
+            rule = compliance.due_date_rule or {}
+            if rule.get("month") and rule.get("day"):
+                ext_yr_stat = _clamp_day(compliance.extended_due_date.year, int(rule["month"]), int(rule["day"]))
+                if ext_yr_stat > compliance.extended_due_date:
+                    ext_yr_stat = _clamp_day(compliance.extended_due_date.year - 1, int(rule["month"]), int(rule["day"]))
+                if (compliance.extended_due_date - ext_yr_stat).days <= 180 and compliance.extended_due_date >= base - timedelta(days=90):
+                    stat_due = ext_yr_stat
+                    ext_due = compliance.extended_due_date
+                    mgmt_due = adjust_management_date(ext_due, buf)
+
+    eff_due = ext_due or stat_due
+    return {
+        "management_due_date": mgmt_due.isoformat(),
+        "statutory_due_date": stat_due.isoformat(),
+        "extended_due_date": ext_due.isoformat() if ext_due else None,
+        "effective_due_date": eff_due.isoformat(),
+        "extension_circular_ref": compliance.extension_circular_ref,
+    }
+
+
 def generate_schedule_occurrences(
     compliance: Compliance,
     start_date: date,
@@ -117,24 +171,30 @@ def generate_schedule_occurrences(
 
     if freq in {"ONE_TIME", "EVENT_BASED"}:
         if rule_type == "FIXED_DATE":
-            stat_due = _clamp_day(start_date.year, int(rule.get("month", start_date.month)), int(rule.get("day", start_date.day)))
-            if stat_due < start_date:
+            fixed_year = int(rule["year"]) if rule.get("year") else start_date.year
+            stat_due = _clamp_day(fixed_year, int(rule.get("month", start_date.month)), int(rule.get("day", start_date.day)))
+            if not rule.get("year") and stat_due < start_date:
                 stat_due = _clamp_day(start_date.year + 1, stat_due.month, stat_due.day)
         else:
             stat_due = start_date + timedelta(days=int(rule.get("days", 15)))
         label = f"{compliance.compliance_code} ({stat_due.strftime('%b-%Y')})"
-        occurrences.append((label, stat_due, _mgmt(stat_due)))
+        eff_due = compliance.extended_due_date if (compliance.extended_due_date and compliance.extended_due_date >= stat_due) else stat_due
+        occurrences.append((label, stat_due, _mgmt(eff_due)))
         return occurrences
 
     if freq == "MONTHLY":
         due_day = int(rule.get("day", 20))
+        march_due_month = int(rule["march_due_month"]) if rule.get("march_due_month") else None
+        march_due_day = int(rule["march_due_day"]) if rule.get("march_due_day") else None
         for offset in range(max(months_ahead, 1)):
             p_year, p_month = _add_months(start_date.year, start_date.month, offset)
-            if rule_type == "DAY_OF_SAME_MONTH":
-                d_year, d_month = p_year, p_month
+            if p_month == 3 and march_due_month and march_due_day:
+                stat_due = _clamp_day(p_year, march_due_month, march_due_day)
+            elif rule_type == "DAY_OF_SAME_MONTH":
+                stat_due = _clamp_day(p_year, p_month, due_day)
             else:
                 d_year, d_month = _add_months(p_year, p_month, 1)
-            stat_due = _clamp_day(d_year, d_month, due_day)
+                stat_due = _clamp_day(d_year, d_month, due_day)
             label = date(p_year, p_month, 1).strftime("%b-%Y")
             occurrences.append((label, stat_due, _mgmt(stat_due)))
         return occurrences
@@ -142,6 +202,24 @@ def generate_schedule_occurrences(
     if freq == "QUARTERLY":
         # Indian FY quarters: Q1 Apr-Jun, Q2 Jul-Sep, Q3 Oct-Dec, Q4 Jan-Mar
         due_day = int(rule.get("day", 30))
+        if rule_type == "ADVANCE_TAX":
+            adv_months = [(6, "Q1 (15%)"), (9, "Q2 (45%)"), (12, "Q3 (75%)"), (3, "Q4 (100%)")]
+            seen_adv: set[str] = set()
+            for offset in range(max(months_ahead, 1)):
+                y, m = _add_months(start_date.year, start_date.month, offset)
+                for adv_m, adv_name in adv_months:
+                    if m == adv_m:
+                        stat_due = _clamp_day(y, m, due_day)
+                        fy = _indian_fy_label(date(y, m, 1))
+                        label = f"{adv_name} {fy}"
+                        if label not in seen_adv:
+                            seen_adv.add(label)
+                            occurrences.append((label, stat_due, _mgmt(stat_due)))
+            if not occurrences:
+                stat_due = start_date + timedelta(days=30)
+                occurrences.append((f"ADV-Next {_indian_fy_label(start_date)}", stat_due, _mgmt(stat_due)))
+            return occurrences
+
         quarter_ends = [(6, "Q1"), (9, "Q2"), (12, "Q3"), (3, "Q4")]
         seen: set[str] = set()
         for offset in range(max(months_ahead, 1)):
@@ -167,12 +245,15 @@ def generate_schedule_occurrences(
 
     if freq == "HALF_YEARLY":
         due_day = int(rule.get("day", 30))
+        h1_day = int(rule.get("h1_day", due_day))
+        h2_day = int(rule.get("h2_day", due_day))
         seen_hy: set[str] = set()
         for offset in range(max(months_ahead, 1)):
             y, m = _add_months(start_date.year, start_date.month, offset)
             if m in (9, 3):
                 d_year, d_month = _add_months(y, m, 1)
-                stat_due = _clamp_day(d_year, d_month, due_day)
+                day_val = h1_day if m == 9 else h2_day
+                stat_due = _clamp_day(d_year, d_month, day_val)
                 half_label = "H1" if m == 9 else "H2"
                 label = f"{half_label} {_indian_fy_label(date(y, m, 1))}"
                 if label not in seen_hy:
@@ -187,10 +268,13 @@ def generate_schedule_occurrences(
         for y_off in range(years_span):
             target_year = start_date.year + y_off
             stat_due = _clamp_day(target_year, due_month, due_day)
-            if y_off == 0 and stat_due < start_date:
+            ext_applies = extension_applies_to_due_date(compliance, stat_due)
+            eff_due = compliance.extended_due_date if ext_applies else stat_due
+            if y_off == 0 and eff_due < start_date:
                 stat_due = _clamp_day(target_year + 1, due_month, due_day)
+                eff_due = compliance.extended_due_date if extension_applies_to_due_date(compliance, stat_due) else stat_due
             label = _indian_fy_label(date(stat_due.year - 1, 10, 1))
-            occurrences.append((label, stat_due, _mgmt(stat_due)))
+            occurrences.append((label, stat_due, _mgmt(eff_due)))
         return occurrences
 
     return occurrences
@@ -239,6 +323,7 @@ def create_tasks_for_subscription(
         if existing:
             continue
 
+        ext_due = compliance.extended_due_date if extension_applies_to_due_date(compliance, stat_due) else None
         task = ComplianceTask(
             tenant_id=tenant_id,
             task_code=next_task_code(db, tenant_id, stat_due.year),
@@ -246,6 +331,8 @@ def create_tasks_for_subscription(
             branch_id=branch_id,
             period_label=period_label,
             statutory_due_date=stat_due,
+            extended_due_date=ext_due,
+            extension_circular_ref=compliance.extension_circular_ref if ext_due else None,
             management_due_date=mgmt_due,
             status="PENDING",
             checklist_items=list(template_items),

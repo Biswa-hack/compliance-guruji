@@ -214,6 +214,7 @@ def _render_digest_html(
             f"<td style='padding:10px;border:1px solid #e2e8f0;'>{html.escape(item['period_label'])}</td>"
             f"<td style='padding:10px;border:1px solid #e2e8f0;'>{item['management_due_date']}</td>"
             f"<td style='padding:10px;border:1px solid #e2e8f0;'>{item['statutory_due_date']}</td>"
+            f"<td style='padding:10px;border:1px solid #e2e8f0;'>{item['extended_due_date']}</td>"
             f"<td style='padding:10px;border:1px solid #e2e8f0;color:{item['color']};font-weight:700;'>"
             f"{html.escape(item['tier_label'])}</td>"
             f"<td style='padding:10px;border:1px solid #e2e8f0;'>"
@@ -238,6 +239,7 @@ def _render_digest_html(
         "<th style='padding:10px;border:1px solid #e2e8f0;'>Period</th>"
         "<th style='padding:10px;border:1px solid #e2e8f0;'>Mgmt Due</th>"
         "<th style='padding:10px;border:1px solid #e2e8f0;'>Stat Due</th>"
+        "<th style='padding:10px;border:1px solid #e2e8f0;'>Extended Due</th>"
         "<th style='padding:10px;border:1px solid #e2e8f0;'>Escalation Tier</th>"
         "<th style='padding:10px;border:1px solid #e2e8f0;'>Action</th>"
         "</tr></thead>"
@@ -298,7 +300,8 @@ def run_reminder_engine(
 
         evaluated += 1
         days_to_mgmt = (task.management_due_date - today).days
-        days_to_stat = (task.statutory_due_date - today).days
+        eff_stat = task.extended_due_date or task.statutory_due_date
+        days_to_stat = (eff_stat - today).days
         tier_info = determine_escalation_tier(
             days_to_mgmt,
             days_to_stat,
@@ -362,6 +365,7 @@ def run_reminder_engine(
             "period_label": task.period_label,
             "management_due_date": task.management_due_date.strftime("%d-%b-%Y"),
             "statutory_due_date": task.statutory_due_date.strftime("%d-%b-%Y"),
+            "extended_due_date": task.extended_due_date.strftime("%d-%b-%Y") if task.extended_due_date else "—",
             "tier_key": tier_key,
             "tier_label": tier_label,
             "color": color,

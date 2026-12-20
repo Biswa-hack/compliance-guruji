@@ -134,6 +134,8 @@ class ComplianceCreate(BaseModel):
     frequency: str
     due_date_rule: dict[str, Any] = Field(default_factory=dict)
     default_buffer_days: int = Field(5, ge=0, le=60)
+    extended_due_date: date | None = None
+    extension_circular_ref: str | None = None
     governing_act: str | None = None
     description: str | None = None
     checklist_template: list[str] = Field(default_factory=list)
@@ -146,6 +148,9 @@ class ComplianceUpdate(BaseModel):
     frequency: str | None = None
     due_date_rule: dict[str, Any] | None = None
     default_buffer_days: int | None = Field(None, ge=0, le=60)
+    extended_due_date: date | None = None
+    extension_circular_ref: str | None = None
+    clear_extension: bool = False
     governing_act: str | None = None
     description: str | None = None
     checklist_template: list[str] | None = None
@@ -155,7 +160,9 @@ class ComplianceUpdate(BaseModel):
 class GlobalDateExtensionRequest(BaseModel):
     compliance_id: int
     from_date: date | None = None
-    new_statutory_due_date: date | None = None
+    extended_due_date: date | None = None
+    new_statutory_due_date: date | None = None  # backward-compatible alias for extended_due_date
+    extension_circular_ref: str | None = None
     extend_days: int | None = Field(None, ge=-30, le=180)
     adjust_management_due: bool = True
 
@@ -197,6 +204,8 @@ class TaskCreate(BaseModel):
     branch_id: int
     period_label: str = Field(..., min_length=2, max_length=60)
     statutory_due_date: date
+    extended_due_date: date | None = None
+    extension_circular_ref: str | None = None
     management_due_date: date
     allow_mgmt_after_stat: bool = False
     notes: str | None = None
@@ -206,6 +215,9 @@ class TaskCreate(BaseModel):
 class TaskUpdate(BaseModel):
     status: str | None = None
     statutory_due_date: date | None = None
+    extended_due_date: date | None = None
+    extension_circular_ref: str | None = None
+    clear_extended_due: bool = False
     management_due_date: date | None = None
     allow_mgmt_after_stat: bool = False
     filed_date: date | None = None

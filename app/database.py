@@ -27,6 +27,8 @@ def _ensure_sqlite_parent(db_url: str) -> None:
 def create_app_engine(db_url: str | None = None):
     """Create a configured SQLAlchemy engine for SQLite or PostgreSQL."""
     url = db_url or settings.database_url
+    if url.startswith("postgres://"):
+        url = url.replace("postgres://", "postgresql+psycopg2://", 1)
     _ensure_sqlite_parent(url)
     connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
     engine = create_engine(url, connect_args=connect_args, pool_pre_ping=True)
@@ -181,9 +183,13 @@ def init_db() -> None:
         ("tenants", "skip_saturdays", "BOOLEAN NOT NULL DEFAULT FALSE"),
         ("tenants", "webhook_url", "VARCHAR(500)"),
         ("compliances", "checklist_template", "JSON NOT NULL DEFAULT '[]'"),
+        ("compliances", "extended_due_date", "DATE"),
+        ("compliances", "extension_circular_ref", "VARCHAR(250)"),
         ("compliance_tasks", "version", "INTEGER NOT NULL DEFAULT 1"),
         ("compliance_tasks", "checklist_items", "JSON NOT NULL DEFAULT '[]'"),
         ("compliance_tasks", "last_rejection_reason", "TEXT"),
+        ("compliance_tasks", "extended_due_date", "DATE"),
+        ("compliance_tasks", "extension_circular_ref", "VARCHAR(250)"),
         ("audit_logs", "ip_address", "VARCHAR(64)"),
         ("audit_logs", "prev_hash", "VARCHAR(64) NOT NULL DEFAULT '0000000000000000000000000000000000000000000000000000000000000000'"),
         ("audit_logs", "entry_hash", "VARCHAR(64) NOT NULL DEFAULT ''"),

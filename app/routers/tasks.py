@@ -198,8 +198,9 @@ def query_enriched_tasks(
         tier_label = None
         tier_color = "#059669" if task.status == "COMPLETED" else "#64748b"
         if task.status not in {"COMPLETED", "NOT_APPLICABLE"}:
+            eff_stat = task.extended_due_date or task.statutory_due_date
             days_to_mgmt = (task.management_due_date - today).days
-            days_to_stat = (task.statutory_due_date - today).days
+            days_to_stat = (eff_stat - today).days
             tier_info = determine_escalation_tier(
                 days_to_mgmt,
                 days_to_stat,
@@ -255,6 +256,9 @@ def query_enriched_tasks(
                 "branch_name": branch.name,
                 "period_label": task.period_label,
                 "statutory_due_date": task.statutory_due_date.isoformat(),
+                "extended_due_date": task.extended_due_date.isoformat() if task.extended_due_date else None,
+                "extension_circular_ref": task.extension_circular_ref,
+                "effective_due_date": (task.extended_due_date or task.statutory_due_date).isoformat(),
                 "management_due_date": task.management_due_date.isoformat(),
                 "status": task.status,
                 "escalation_tier": tier_key,
@@ -376,10 +380,11 @@ def create_task(
     tid = user.tenant_id
     assert tid is not None
 
-    if payload.management_due_date > payload.statutory_due_date and not payload.allow_mgmt_after_stat:
+    effective_stat = payload.extended_due_date or payload.statutory_due_date
+    if payload.management_due_date > effective_stat and not payload.allow_mgmt_after_stat:
         raise HTTPException(
             status_code=400,
-            detail="Management Due Date must be on or before Statutory Due Date.",
+            detail="Management Due Date must be on or before Statutory / Extended Due Date.",
         )
 
     branch = db.scalar(select(Branch).where(Branch.id == payload.branch_id, Branch.tenant_id == tid))
@@ -402,6 +407,8 @@ def create_task(
         branch_id=branch.id,
         period_label=payload.period_label.strip(),
         statutory_due_date=payload.statutory_due_date,
+        extended_due_date=payload.extended_due_date,
+        extension_circular_ref=payload.extension_circular_ref.strip() if payload.extension_circular_ref else None,
         management_due_date=payload.management_due_date,
         status="PENDING",
         checklist_items=[{"label": s, "done": False} for s in (comp.checklist_template or [])],
@@ -450,6 +457,7 @@ def update_task(
     old_snapshot = {
         "status": task.status,
         "statutory_due_date": task.statutory_due_date.isoformat(),
+        "extended_due_date": task.extended_due_date.isoformat() if task.extended_due_date else None,
         "management_due_date": task.management_due_date.isoformat(),
         "filed_date": task.filed_date.isoformat() if task.filed_date else None,
         "acknowledgement_no": task.acknowledgement_no,
@@ -460,28 +468,40 @@ def update_task(
             x is not None
             for x in [
                 payload.statutory_due_date,
+                payload.extended_due_date,
                 payload.management_due_date,
                 payload.reminders_enabled,
                 payload.snooze_until,
                 payload.assignments,
             ]
-        ) or payload.clear_snooze:
+        ) or payload.clear_snooze or payload.clear_extended_due:
             raise HTTPException(
                 status_code=403,
                 detail="Only Managers or Tenant Admins can change due dates, snooze settings, or assignments.",
             )
 
     new_stat = payload.statutory_due_date or task.statutory_due_date
+    new_ext = None if payload.clear_extended_due else (payload.extended_due_date if payload.extended_due_date is not None else task.extended_due_date)
+    new_eff = new_ext or new_stat
     new_mgmt = payload.management_due_date or task.management_due_date
-    if new_mgmt > new_stat and not payload.allow_mgmt_after_stat:
+    if new_mgmt > new_eff and not payload.allow_mgmt_after_stat:
         raise HTTPException(
             status_code=400,
-            detail="Management Due Date must be on or before Statutory Due Date.",
+            detail="Management Due Date must be on or before Statutory / Extended Due Date.",
         )
 
     if payload.statutory_due_date is not None and payload.statutory_due_date != task.statutory_due_date:
         task.statutory_due_date = payload.statutory_due_date
         task.is_date_overridden = True
+    if payload.clear_extended_due:
+        task.extended_due_date = None
+        task.extension_circular_ref = None
+        task.is_date_overridden = True
+    elif payload.extended_due_date is not None and payload.extended_due_date != task.extended_due_date:
+        task.extended_due_date = payload.extended_due_date
+        task.is_date_overridden = True
+    if payload.extension_circular_ref is not None and not payload.clear_extended_due:
+        task.extension_circular_ref = payload.extension_circular_ref.strip() or None
     if payload.management_due_date is not None and payload.management_due_date != task.management_due_date:
         task.management_due_date = payload.management_due_date
         task.is_date_overridden = True

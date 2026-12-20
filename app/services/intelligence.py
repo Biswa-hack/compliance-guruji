@@ -109,7 +109,8 @@ def compute_branch_lead_stats(tasks: list[ComplianceTask]) -> dict[int, float]:
     leads_by_branch: dict[int, list[int]] = defaultdict(list)
     for t in tasks:
         if t.status == "COMPLETED" and t.filed_date is not None:
-            leads_by_branch[t.branch_id].append((t.statutory_due_date - t.filed_date).days)
+            eff_due = t.extended_due_date or t.statutory_due_date
+            leads_by_branch[t.branch_id].append((eff_due - t.filed_date).days)
     return {
         bid: (sum(vals) / len(vals))
         for bid, vals in leads_by_branch.items()
@@ -128,7 +129,8 @@ def compute_task_slippage_risk(
         return "LOW", "Closed"
 
     days_to_mgmt = (task.management_due_date - today).days
-    days_to_stat = (task.statutory_due_date - today).days
+    eff_stat = task.extended_due_date or task.statutory_due_date
+    days_to_stat = (eff_stat - today).days
     checklist = task.checklist_items or []
     pending_steps = sum(1 for item in checklist if not item.get("done"))
     avg_lead = branch_avg_lead.get(task.branch_id)
@@ -181,7 +183,7 @@ def build_executive_analytics(db: Session, tenant_id: int) -> dict[str, Any]:
             cs["completed"] += 1
         elif t.status != "NOT_APPLICABLE":
             cs["open"] += 1
-            if t.statutory_due_date < today or t.management_due_date < today:
+            if (t.extended_due_date or t.statutory_due_date) < today or t.management_due_date < today:
                 cs["overdue"] += 1
 
         bs = branch_stats.setdefault(
@@ -199,7 +201,7 @@ def build_executive_analytics(db: Session, tenant_id: int) -> dict[str, Any]:
         bs["total"] += 1
         if t.status == "COMPLETED":
             bs["completed"] += 1
-        elif t.status != "NOT_APPLICABLE" and (t.statutory_due_date < today or t.management_due_date < today):
+        elif t.status != "NOT_APPLICABLE" and ((t.extended_due_date or t.statutory_due_date) < today or t.management_due_date < today):
             bs["overdue"] += 1
 
     for b in branch_stats.values():

@@ -34,6 +34,7 @@ from app.models import (
 from app.security import hash_password
 from app.services.audit import record_audit_log
 from app.services.due_dates import next_task_code
+from app.services.govt_master import sync_system_compliances
 from app.services.entitlements import ensure_default_tenant_subscriptions, ensure_platform_services
 from app.services.rpt_engine import (
     build_approval_steps,
@@ -319,41 +320,8 @@ def seed_initial_data(db: Session) -> None:
     ]:
         db.add(Holiday(tenant_id=None, country="India", state=h_state, holiday_date=h_date, name=h_name))
 
-    # 3. Global System Compliance Library
-    checklist_defaults = {
-        "GST-GSTR3B": ["Reconcile GSTR-2B vs Purchase Register", "Verify ITC & Reverse Charge", "Generate PMT-06 & File Return"],
-        "GST-GSTR1": ["Verify B2B & Credit Note Invoices", "Reconcile E-Way Bills", "Submit & File GSTR-1"],
-        "PF-ECR": ["Validate Employee UAN & Wages", "Generate ECR Text File & Challan", "Complete Payment & Save Receipt"],
-        "TDS-CHALLAN": ["Compute Section-wise TDS Liability", "Generate Challan ITNS 281", "Pay & Record BSR/Challan No"],
-    }
-    system_defs = [
-        ("GST-GSTR3B", "GSTR-3B Monthly Summary Return", "Tax", "India - All States", "MONTHLY", {"type": "DAY_OF_NEXT_MONTH", "day": 20}, 5, "CGST Act, 2017"),
-        ("GST-GSTR1", "GSTR-1 Outward Supplies Return", "Tax", "India - All States", "MONTHLY", {"type": "DAY_OF_NEXT_MONTH", "day": 11}, 4, "CGST Act, 2017"),
-        ("PF-ECR", "EPF Monthly ECR Challan & Return", "HR", "India - All States", "MONTHLY", {"type": "DAY_OF_NEXT_MONTH", "day": 15}, 4, "EPF & MP Act, 1952"),
-        ("ESIC-MONTHLY", "ESIC Monthly Contribution Deposit", "HR", "India - All States", "MONTHLY", {"type": "DAY_OF_NEXT_MONTH", "day": 15}, 4, "ESI Act, 1948"),
-        ("TDS-CHALLAN", "TDS Monthly Tax Deposit (Challan 281)", "Tax", "India - All States", "MONTHLY", {"type": "DAY_OF_NEXT_MONTH", "day": 7}, 3, "Income Tax Act, 1961"),
-        ("TDS-24Q", "Quarterly TDS Statement (Salary - Form 24Q)", "Tax", "India - All States", "QUARTERLY", {"type": "QUARTERLY_DAY_AFTER", "day": 31, "q4_extra_months": 1}, 7, "Income Tax Act, 1961"),
-        ("ROC-AOC4", "Annual Financial Statement Filing (Form AOC-4)", "Secretarial/ROC", "India - MCA", "ANNUAL", {"type": "FIXED_DATE", "month": 10, "day": 30}, 15, "Companies Act, 2013"),
-        ("ITR-AUDIT", "Tax Audit Report & Income Tax Return", "Accounts", "India - All States", "ANNUAL", {"type": "FIXED_DATE", "month": 10, "day": 31}, 15, "Income Tax Act, 1961"),
-        ("FACTORY-RENEWAL", "Annual Factory License Renewal", "EHS", "West Bengal", "ANNUAL", {"type": "FIXED_DATE", "month": 12, "day": 31}, 15, "Factories Act, 1948"),
-    ]
-    sys_comps: dict[str, Compliance] = {}
-    for code, title, cat, juris, freq, rule, buf, act in system_defs:
-        comp = Compliance(
-            tenant_id=None,
-            is_system=True,
-            compliance_code=code,
-            title=title,
-            category_id=categories[cat].id,
-            jurisdiction=juris,
-            frequency=freq,
-            due_date_rule=rule,
-            default_buffer_days=buf,
-            governing_act=act,
-            checklist_template=checklist_defaults.get(code, ["Prepare Working Sheet", "Verify & File Compliance"]),
-        )
-        db.add(comp)
-        sys_comps[code] = comp
+    # 3. Global System Compliance Library (Authoritative 2026-27 Indian Govt Master)
+    sys_comps: dict[str, Compliance] = sync_system_compliances(db)
     db.flush()
 
     if not settings.seed_demo_data:

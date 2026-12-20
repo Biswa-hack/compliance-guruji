@@ -18,7 +18,7 @@ from app.models import (
 from app.schemas import ComplianceCreate, SubscriptionCreate
 from app.security import get_current_tenant_user, get_current_user, require_tenant_roles
 from app.services.audit import record_audit_log
-from app.services.due_dates import create_tasks_for_subscription
+from app.services.due_dates import compute_master_three_dates, create_tasks_for_subscription
 
 router = APIRouter(prefix="/api/compliances", tags=["Compliance Library & Subscriptions"])
 
@@ -79,6 +79,7 @@ def list_library(
             "frequency": c.frequency,
             "due_date_rule": c.due_date_rule,
             "default_buffer_days": c.default_buffer_days,
+            **compute_master_three_dates(c),
             "governing_act": c.governing_act,
             "description": c.description,
             "checklist_template": c.checklist_template or [],
@@ -121,6 +122,8 @@ def create_custom_compliance(
         frequency=payload.frequency.upper(),
         due_date_rule=payload.due_date_rule,
         default_buffer_days=payload.default_buffer_days,
+        extended_due_date=payload.extended_due_date,
+        extension_circular_ref=payload.extension_circular_ref.strip() if payload.extension_circular_ref else None,
         governing_act=payload.governing_act,
         description=payload.description,
         checklist_template=[s.strip() for s in payload.checklist_template if s.strip()],
